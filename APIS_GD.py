@@ -1,14 +1,13 @@
-"""APIS GD SYSTEM V2.4 — Atlas Gendec PDF를 APIS 엑셀로 변환하는 로컬 프로그램.
+"""APIS GD SYSTEM V2.6 — Atlas Gendec PDF를 APIS 엑셀로 변환하는 로컬/Cloud 실행 프로그램.
 
 유지보수 안내:
 1. 화면 크기/색상은 아래 UI_* 설정값에서 변경합니다.
 2. 엑셀 출력 크기는 EXCEL_* 설정값에서 변경합니다.
 3. PDF 추출 → 이름 추천 → 표 수정 → 검증 → XLSX 다운로드 순서입니다.
-4. 개인정보는 외부 API로 전송하지 않습니다. 실제 여권과 대조 후 저장하세요.
+4. 외부 AI API는 사용하지 않습니다. Cloud에서는 PDF가 배포 서버로 전송되므로 회사 승인 전에는 가상 데이터만 사용하세요.
 5. 자체 테스트: python APIS_GD.py --self-test
 """
 # 표준 라이브러리: 파일 경로, 메모리 버퍼, XML 패키지 처리, 날짜 및 상태 식별.
-from copy import deepcopy
 import hashlib
 from html import escape  # 다운로드 안내의 파일명을 안전하게 HTML로 표시
 import io
@@ -19,23 +18,40 @@ import sys
 import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path  # 실행 경로와 무관하게 data 폴더를 찾습니다.
+from functools import lru_cache  # 변경되지 않은 코드 목록을 재사용합니다.
 
 # 외부 라이브러리: 표 데이터(pandas), PDF 텍스트(pdfplumber), 엑셀 XML(lxml).
 import pandas as pd
 import pdfplumber
 from lxml import etree as ET
 
-# 원본 엑셀은 실행 위치가 아니라 이 Python 파일의 위치를 기준으로 찾습니다.
-BASE_DIR = Path(__file__).resolve().parent
-TEMPLATE_PATH = BASE_DIR / 'templates' / 'APIS.xlsm'
+# 국가·공항 코드는 기존 APIS 양식에서 추출한 스냅샷입니다.
+# data 폴더에는 코드만 포함되며 승무원 정보나 매크로는 포함되지 않습니다.
+# 외부 API 호출 없이 검증하며, 공식 양식이 변경되면 목록을 별도로 갱신합니다.
+DATA_DIR = Path(__file__).resolve().parent / 'data'
 
-# 원본 APIS XLSM을 허용된 경로에서 찾아 바이너리로 읽습니다.
-def load_local_template():
-    for path in (TEMPLATE_PATH, BASE_DIR / 'APIS.xlsm', BASE_DIR / 'APIS _매크로.xlsm'):
-        if path.is_file():
-            return path.read_bytes()
-    raise FileNotFoundError('APIS 원본 양식 없음')
+
+@lru_cache(maxsize=2)
+def _read_code_list(filename, modified_ns, size):
+    """3자리 코드 파일을 읽고 형식을 검증합니다. 파일 변경 시 캐시가 갱신됩니다."""
+    path = DATA_DIR / filename
+    codes = path.read_text(encoding='utf-8').split()
+    if not codes or any(not re.fullmatch(r'[A-Z]{3}', code) for code in codes):
+        raise ValueError(f'{filename}: 비어 있거나 잘못된 코드가 있습니다.')
+    if len(codes) != len(set(codes)):
+        raise ValueError(f'{filename}: 중복된 코드가 있습니다.')
+    return frozenset(codes)
+
+
+def read_template_codes():
+    """외부 데이터 파일을 읽습니다. 기존 검증·엑셀 생성 함수와의 호환성을 유지합니다."""
+    result = []
+    for filename in ('country_codes.txt', 'airport_codes.txt'):
+        stat = (DATA_DIR / filename).stat()
+        result.append(_read_code_list(filename, stat.st_mtime_ns, stat.st_size))
+    return tuple(result)
+
 # APIS A~N열 순서: 직책/만료일은 출력 시 공란이어도 열 위치를 보존해야 합니다.
 COLS = ['구분*','Last이름*','First이름','Middle이름','국적*','생년월일*','성별*','직책','여권종류*','여권번호*','발급국가*','만료일자','탑승지*','도착지*']
 NAME_COLS = COLS[1:4]
@@ -86,7 +102,6 @@ EXCEL_HEADER_FONT_PT = 12      # 엑셀 컬럼 제목 글자 크기
 EXCEL_DATA_FONT_PT = 12        # 엑셀 본문 글자 크기
 EXCEL_WIDTHS = (9, 32, 25, 28, 12, 14, 10, 10, 13, 21, 14, 13, 12, 12)
 FIRST_DATA_ROW = 3             # 엑셀 최초 데이터 행: 제목 2행 바로 아래
-TEMPLATE_DATA_ROW = 6          # 원본 템플릿 데이터/예시 시작행
 # PDF 한 행의 날짜/승무원 정보를 추출하는 정규표현식. 항공사 양식 변경 시 검토합니다.
 DATE = r'\d{1,2}/\d{1,2}/\d{4}'
 ROW = re.compile(rf'^\s*(?:[A-Z]{{3}}\s+)?\d+\s+(?P<name>.+?)\s+(?P<role>[A-Z]{{1,3}})\s+(?P<passport>[A-Z0-9]+)\s+(?P<birth>{DATE})\s+(?P<gender>[MFUX])\s+(?P<nation>[A-Z]{{3}})\s+(?P<expiry>{DATE})(?:\s|$)', re.I)
@@ -278,224 +293,95 @@ NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 def tag(name): return '{'+NS+'}'+name
 
-# 검증된 명부를 원본 양식 기반의 매크로 없는 XLSX로 내보냅니다. 실제 데이터는 3행부터 입력합니다.
-def export_apis(template, df, date_format='%y%m%d'):
-    countries, airports = read_template_codes(template)
-    errors, _ = validate(df, countries, airports)
-    if errors: raise ValueError('유효하지 않은 명부')
-    if date_format != '%y%m%d': raise ValueError('APIS 날짜 형식은 YYMMDD 고정')
-    # 매크로 없는 XLSX 사본을 메모리에서 생성하며 원본 XLSM은 덮어쓰지 않습니다.
-    out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(template)) as src:
-        book = ET.fromstring(src.read('xl/workbook.xml'))
-        sheet = next(s for s in book.find(tag('sheets')) if s.get('name')=='승무원명부_입력용')
-        rid = sheet.get('{'+RNS+'}id')
-        rels = ET.fromstring(src.read('xl/_rels/workbook.xml.rels'))
-        target = next(r.get('Target') for r in rels if r.get('Id')==rid)
-        path = target.lstrip('/') if target.startswith('/') else posixpath.normpath('xl/'+target)
-        root = ET.fromstring(src.read(path)); sd = root.find(tag('sheetData'))
-        existing = {int(r.get('r')):r for r in sd}
-        # 예시 행이 아닌 원래 실제 입력 행(9행)의 셀 서식을 가져옵니다.
-        styles = {re.sub(r'\d+','',c.get('r','')):c.get('s')
-                  for c in existing.get(9, []) if c.tag == tag('c')}
-        for letter in ('H', 'L'):
-            styles.setdefault(letter, styles.get('A'))
-        # Remove instruction rows 1–3 and all old crew/example data. Move
-        # original group/column headings from 4/5 to 1/2, retaining fills/borders.
-        for n, r in list(existing.items()):
-            if n not in (4, 5):
-                sd.remove(r)
-                continue
-            r.set('r', str(n - 3))
-            for c in r.findall(tag('c')):
-                c.set('r', re.sub(r'\d+$', str(n - 3), c.get('r')))
-        existing = {int(r.get('r')): r for r in sd}
-        merges = root.find(tag('mergeCells'))
-        if merges is not None:
-            for m in list(merges):
-                if m.get('ref') == 'A1:N3':
-                    merges.remove(m)
-                else:
-                    m.set('ref', re.sub(r'\d+', lambda x: str(int(x.group()) - 3), m.get('ref')))
-            merges.set('count', str(len(merges)))
+# 검증된 명부를 메모리에서 새 XLSX로 생성합니다. 원본 매크로/양식이 필요 없습니다.
+def export_apis(df, date_format='%y%m%d'):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.workbook.defined_name import DefinedName
 
-        # Clone cell styles with bigger fonts, leaving the hidden code sheet unchanged.
-        style_root = ET.fromstring(src.read('xl/styles.xml'))
-        fonts = style_root.find(tag('fonts'))
-        xfs = style_root.find(tag('cellXfs'))
-        style_cache = {}
-        # 기존 셀 스타일을 복제하고 폰트 크기/세로 정렬만 변경합니다. 동일 스타일은 재사용합니다.
-        def larger_style(style_id, size):
-            key = (int(style_id or 0), size)
-            if key not in style_cache:
-                xf = deepcopy(xfs[key[0]])
-                font = deepcopy(fonts[int(xf.get('fontId', '0'))])
-                sz = font.find(tag('sz'))
-                if sz is None:
-                    sz = ET.SubElement(font, tag('sz'))
-                sz.set('val', str(size))
-                xf.set('fontId', str(len(fonts)))
-                xf.set('applyFont', '1')
-                fonts.append(font)
-                alignment = xf.find(tag('alignment'))
-                if alignment is None:
-                    alignment = ET.Element(tag('alignment'))
-                    protection = xf.find(tag('protection'))
-                    if protection is not None:
-                        xf.insert(xf.index(protection), alignment)
-                    else:
-                        xf.append(alignment)
-                alignment.set('vertical', 'center')
-                xf.set('applyAlignment', '1')
-                style_cache[key] = str(len(xfs))
-                xfs.append(xf)
-            return style_cache[key]
-        for n, height, font_size in ((1, EXCEL_GROUP_HEIGHT_PT, EXCEL_GROUP_FONT_PT),
-                                      (2, EXCEL_HEADER_HEIGHT_PT, EXCEL_HEADER_FONT_PT)):
-            r = existing[n]
-            r.set('ht', str(height)); r.set('customHeight', '1')
-            for c in r.findall(tag('c')):
-                c.set('s', larger_style(c.get('s'), font_size))
-        # Keep original text alignment/number formats per column.
-        cols = root.find(tag('cols'))
-        originals = list(cols)
-        cols[:] = []
-        for idx, width in enumerate(EXCEL_WIDTHS, 1):
-            orig = next((c for c in originals if int(c.get('min')) <= idx <= int(c.get('max'))), None)
-            col = deepcopy(orig) if orig is not None else ET.Element(tag('col'))
-            col.set('min', str(idx)); col.set('max', str(idx))
-            col.set('width', str(width)); col.set('customWidth', '1')
-            cols.append(col)
-        for orig in originals:
-            if int(orig.get('max')) > 14:
-                col = deepcopy(orig); col.set('min', str(max(15, int(orig.get('min'))))); cols.append(col)
-        for n,values in enumerate(df[COLS].itertuples(index=False,name=None), FIRST_DATA_ROW):
-            r = existing.get(n)
-            if r is None:
-                r=ET.Element(tag('row'),r=str(n)); sd.append(r)
-            r.set('ht', str(EXCEL_DATA_HEIGHT_PT)); r.set('customHeight', '1')
-            cells={c.get('r'):c for c in r.findall(tag('c'))}
-            for idx,value in enumerate(values):
-                letter=chr(65+idx); ref=f'{letter}{n}'; c=cells.get(ref)
-                if c is None:
-                    c=ET.SubElement(r,tag('c'),r=ref)
-                    c.set('s', larger_style(styles.get(letter), EXCEL_DATA_FONT_PT))
-                value='' if pd.isna(value) else str(value).strip()
-                # H열(직책), L열(만료일)은 공란으로 저장하되 열 위치는 유지합니다.
-                if idx in (7,11): value = ''
-                if idx == 5 and value: value=datetime.strptime(value,'%Y.%m.%d').strftime(date_format)
-                if value:
-                    c.set('t','inlineStr'); ET.SubElement(ET.SubElement(c,tag('is')),tag('t')).text=value
-            # Maintain Excel cell order.
-            # 엑셀 열 문자(A, B 등)를 숫자로 변환해 XML 셀 순서를 유지합니다.
-            def colnum(c):
-                k=0
-                for ch in re.match(r'[A-Z]+',c.get('r','A1')).group(): k=k*26+ord(ch)-64
-                return k
-            r[:]=sorted(r,key=lambda c: colnum(c) if c.tag==tag('c') else 999999)
-        fonts.set('count', str(len(fonts))); xfs.set('count', str(len(xfs)))
-        sd[:]=sorted(sd,key=lambda r:int(r.get('r')))
-        dim=root.find(tag('dimension'))
-        if dim is not None:
-            refs = [re.fullmatch(r'([A-Z]+)(\d+)', c.get('r','')) for c in sd.iter(tag('c'))]
-            refs = [m for m in refs if m]
-            last = max(int(m.group(2)) for m in refs)
-            col = max((m.group(1) for m in refs), key=lambda x: (len(x), x))
-            dim.set('ref', f'A1:{col}{last}')
-        # Extend the existing validation rules to all data rows, excluding headers.
-        for dv in root.iter(tag('dataValidation')):
-            columns = re.findall(r'([A-Z]+)\d+', dv.get('sqref',''))
-            if columns and len(set(columns)) == 1:
-                col = columns[0]
-                dv.set('sqref', f'{col}{FIRST_DATA_ROW}:{col}1048576')
-        for sqref in root.iter('{http://schemas.microsoft.com/office/excel/2006/main}sqref'):
-            if sqref.text:
-                sqref.text = re.sub(r'([A-Z]+)\d+(:[A-Z]+1048576)',
-                                    lambda m: f'{m.group(1)}{FIRST_DATA_ROW}{m.group(2)}', sqref.text)
-        for view in root.iter(tag('sheetView')):
-            view.set('topLeftCell', 'A1')
-        for selection in root.iter(tag('selection')):
-            selection.set('activeCell', f'A{FIRST_DATA_ROW}')
-            selection.set('sqref', f'A{FIRST_DATA_ROW}')
-        # 엑셀 데이터 유효성 검사가 참조하는 숨겨진 코드 시트는 유지합니다.
-        code_path = sheet_path(src, '코드')
-        code_root = ET.fromstring(src.read(code_path))
-        shared = list(ET.fromstring(src.read('xl/sharedStrings.xml')))
-        # Convert retained shared-string cells to inline strings, so removed GD/sample
-        # data cannot remain hidden in the sharedStrings table.
-        for ws in (root, code_root):
-            for c in ws.iter(tag('c')):
-                if c.get('t') == 's':
-                    v = c.find(tag('v'))
-                    if v is None or v.text is None: continue
-                    si = shared[int(v.text)]
-                    c.remove(v)
-                    c.set('t', 'inlineStr')
-                    inline = ET.SubElement(c, tag('is'))
-                    for child in si:
-                        inline.append(ET.fromstring(ET.tostring(child)))
-            # Rich text in starred header labels can override the cell font.
-            if ws is root:
-                for r in sd:
-                    row_number = int(r.get('r'))
-                    if row_number not in (1, 2):
-                        continue
-                    size = EXCEL_GROUP_FONT_PT if row_number == 1 else EXCEL_HEADER_FONT_PT
-                    for run_props in r.iter(tag('rPr')):
-                        sz = run_props.find(tag('sz'))
-                        if sz is None:
-                            sz = ET.SubElement(run_props, tag('sz'))
-                        sz.set('val', str(size))
-            props = ws.find(tag('sheetPr'))
-            if props is not None: props.attrib.pop('codeName', None)
-        # Remove sheets and their relationships, and convert the package to XLSX.
-        removed = {'xl/vbaProject.bin', 'xl/sharedStrings.xml'}
-        for sh in list(book.find(tag('sheets'))):
-            if sh.get('name') in ('승무원명부_입력용', '코드'): continue
-            sh_path = sheet_path(src, sh.get('name'))
-            removed.add(sh_path)
-            sh_rels = posixpath.join(posixpath.dirname(sh_path), '_rels', posixpath.basename(sh_path)+'.rels')
-            if sh_rels in src.namelist():
-                removed.add(sh_rels)
-                for rel in ET.fromstring(src.read(sh_rels)):
-                    if rel.get('TargetMode') != 'External':
-                        t = rel.get('Target')
-                        removed.add(t.lstrip('/') if t.startswith('/') else posixpath.normpath(posixpath.join(posixpath.dirname(sh_path), t)))
-            book.find(tag('sheets')).remove(sh)
-        for view in book.iter(tag('workbookView')):
-            view.set('activeTab','0'); view.set('firstSheet','0')
-        for props in book.iter(tag('workbookPr')): props.attrib.pop('codeName', None)
-        for props in book.iter(tag('fileVersion')): props.attrib.pop('codeName', None)
-        for rel in list(rels):
-            t = rel.get('Target')
-            resolved = t.lstrip('/') if t.startswith('/') else posixpath.normpath('xl/'+t)
-            if resolved in removed: rels.remove(rel)
-        ct = ET.fromstring(src.read('[Content_Types].xml'))
-        for item in list(ct):
-            part = item.get('PartName','').lstrip('/')
-            if part in removed: ct.remove(item)
-            elif part == 'xl/workbook.xml':
-                item.set('ContentType','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml')
-        app = ET.fromstring(src.read('docProps/app.xml'))
-        ep = 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'
-        vt = 'http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'
-        heading = app.find(f'{{{ep}}}HeadingPairs')
-        if heading is not None:
-            for n in heading.iter(f'{{{vt}}}i4'): n.text = '2'
-        titles = app.find(f'{{{ep}}}TitlesOfParts')
-        if titles is not None:
-            vector = titles.find(f'{{{vt}}}vector')
-            if vector is not None:
-                vector[:] = []
-                vector.set('size','2')
-                for name in ('승무원명부_입력용','코드'): ET.SubElement(vector,f'{{{vt}}}lpstr').text = name
-        updates = {path:root, code_path:code_root, 'xl/styles.xml':style_root, 'xl/workbook.xml':book,
-                   'xl/_rels/workbook.xml.rels':rels, '[Content_Types].xml':ct, 'docProps/app.xml':app}
-        with zipfile.ZipFile(out,'w') as dst:
-            for item in src.infolist():
-                if item.filename in removed: continue
-                data = ET.tostring(updates[item.filename], encoding='UTF-8', xml_declaration=True, standalone=True) if item.filename in updates else src.read(item.filename)
-                dst.writestr(item, data)
+    df = normalize(df)
+    countries, airports = read_template_codes()
+    errors, _ = validate(df, countries, airports)
+    if errors:
+        raise ValueError('유효하지 않은 명부')
+    if date_format != '%y%m%d':
+        raise ValueError('APIS 날짜 형식은 YYMMDD 고정')
+
+    # 빈 워크북으로 시작: 기존 업무자료, 예시 행, 매크로, GD 시트를 포함하지 않습니다.
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '승무원명부_입력용'
+    codes = wb.create_sheet('코드')
+    for row, value in enumerate(sorted(countries), 1):
+        codes.cell(row, 2, value)
+    for row, value in enumerate(sorted(airports), 1):
+        codes.cell(row, 3, value)
+    codes.sheet_state = 'hidden'
+    # 엑셀 드롭다운에서 다른 시트의 허용 코드 목록을 참조할 수 있도록 이름 범위를 등록합니다.
+    for name, col, count in [('APIS_COUNTRIES','B',len(countries)), ('APIS_AIRPORTS','C',len(airports))]:
+        wb.defined_names.add(DefinedName(name, attr_text=f"'코드'!${col}$1:${col}${count}"))
+
+    # 1행 그룹 제목 / 2행 컬럼 제목 / 3행부터 실제 승무원 데이터.
+    edge = Side(style='thin', color='909090')
+    border = Border(left=edge, right=edge, top=edge, bottom=edge)
+    center = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    for i in range(1, 15):
+        c = ws.cell(1, i)
+        c.fill = PatternFill('solid', fgColor='A9C8E7')
+        c.border = border
+        c.font = Font(name='맑은 고딕', size=EXCEL_GROUP_FONT_PT, bold=True)
+        c.alignment = center
+        c = ws.cell(2, i, COLS[i-1])
+        c.fill = PatternFill('solid', fgColor='E4E8ED')
+        c.border = border
+        c.font = Font(name='맑은 고딕', size=EXCEL_HEADER_FONT_PT, bold=True)
+        c.alignment = center
+        ws.column_dimensions[get_column_letter(i)].width = EXCEL_WIDTHS[i-1]
+    for area, title in [('A1:H1','승무원정보'), ('I1:L1','여권정보'), ('M1:N1','탑승정보')]:
+        ws.merge_cells(area)
+        c = ws[area.split(':')[0]]
+        c.value = title
+    ws.row_dimensions[1].height = EXCEL_GROUP_HEIGHT_PT
+    ws.row_dimensions[2].height = EXCEL_HEADER_HEIGHT_PT
+    for row_no, record in enumerate(df.itertuples(index=False, name=None), FIRST_DATA_ROW):
+        ws.row_dimensions[row_no].height = EXCEL_DATA_HEIGHT_PT
+        for col_no, value in enumerate(record, 1):
+            # 직책(H열), 만료일(L열)은 위치만 유지하며 실제 값은 공란.
+            if col_no in (8, 12):
+                value = ''
+            elif col_no == 6 and value:
+                value = datetime.strptime(value, '%Y.%m.%d').strftime(date_format)
+            c = ws.cell(row_no, col_no)
+            c.number_format = '@'  # 여권번호 및 생년월일의 앞자리 0 보존
+            if value:
+                c.value = str(value)
+                c.data_type = 's'  # 사용자 입력이 수식으로 실행되지 않도록 문자열로 저장
+            c.font = Font(name='맑은 고딕', size=EXCEL_DATA_FONT_PT)
+            c.alignment = Alignment(horizontal='left' if col_no in (2,3,4) else 'center', vertical='center')
+
+    # 기존 APIS의 주요 입력 제한을 재구성합니다. 3행부터 적용합니다.
+    def add_validation(col, kind, first, second=None, allow_blank=True):
+        dv = DataValidation(type=kind, operator='between' if kind=='textLength' else None,
+                            formula1=first, formula2=second, allow_blank=allow_blank,
+                            showErrorMessage=True, errorTitle='APIS 입력 오류', error='허용된 형식/코드를 확인하세요.')
+        ws.add_data_validation(dv)
+        dv.add(f'{col}{FIRST_DATA_ROW}:{col}1048576')
+    for col in ('B','C','D'):
+        add_validation(col, 'textLength', '0', '30')
+    for col in ('F','L'):
+        add_validation(col, 'textLength', '6', '6')
+    add_validation('J', 'textLength', '1', '14')
+    add_validation('A', 'list', '"FM,DDT"', allow_blank=False)
+    add_validation('G', 'list', '"M,F,U,X"', allow_blank=False)
+    add_validation('I', 'list', '"P"', allow_blank=False)
+    for col in ('E','K'):
+        add_validation(col, 'list', 'APIS_COUNTRIES', allow_blank=False)
+    for col in ('M','N'):
+        add_validation(col, 'list', 'APIS_AIRPORTS', allow_blank=False)
+    out = io.BytesIO()
+    wb.save(out)
     return out.getvalue()
 
 
@@ -509,42 +395,6 @@ def sheet_path(src, name):
     rels = ET.fromstring(src.read('xl/_rels/workbook.xml.rels'))
     target = next(r.get('Target') for r in rels if r.get('Id') == rid)
     return target.lstrip('/') if target.startswith('/') else posixpath.normpath('xl/'+target)
-
-
-# 원본 양식의 구조를 확인하고 숨겨진 코드 시트에서 국가/공항 허용값을 읽습니다.
-def read_template_codes(template):
-    """Use the exact APIS template code lists instead of generic ISO/IATA guesses."""
-    with zipfile.ZipFile(io.BytesIO(template)) as src:
-        if 'xl/vbaProject.bin' not in src.namelist():
-            raise ValueError('VBA 매크로가 포함된 원본 XLSM이 아닙니다.')
-        shared = []
-        if 'xl/sharedStrings.xml' in src.namelist():
-            shared = [''.join(s.itertext()) for s in ET.fromstring(src.read('xl/sharedStrings.xml'))]
-        # 공유 문자열/인라인 문자열/일반 셀의 값을 읽는 XML 내부 보조 함수입니다.
-        def value(c):
-            v = c.findtext(tag('v'), default='')
-            if c.get('t') == 's': return shared[int(v)] if v else ''
-            if c.get('t') == 'inlineStr': return ''.join(c.find(tag('is')).itertext())
-            return v
-        roster = ET.fromstring(src.read(sheet_path(src, '승무원명부_입력용')))
-        cells = {c.get('r'):value(c) for c in roster.iter(tag('c')) if c.get('r') in {f'{chr(65+i)}5' for i in range(14)}}
-        if [cells.get(f'{chr(65+i)}5') for i in range(14)] != COLS:
-            raise ValueError('APIS 5행 컬럼 구조가 기존 양식과 다릅니다.')
-        # Refuse to erase formulas in the target data area.
-        for c in roster.iter(tag('c')):
-            m = re.fullmatch(r'[A-N](\d+)', c.get('r',''))
-            if m and int(m.group(1)) >= TEMPLATE_DATA_ROW and c.find(tag('f')) is not None:
-                raise ValueError('명부 데이터 영역에 수식이 있어 덮어쓰기를 중단합니다.')
-        root = ET.fromstring(src.read(sheet_path(src, '코드')))
-        countries, airports = set(), set()
-        for c in root.iter(tag('c')):
-            ref = c.get('r',''); v = value(c).strip().upper()
-            if re.fullmatch('[A-Z]{3}', v):
-                if re.fullmatch(r'B\d+', ref): countries.add(v)
-                if re.fullmatch(r'C\d+', ref): airports.add(v)
-        if not countries or not airports:
-            raise ValueError('APIS 코드 시트의 국가/공항 코드 목록을 읽을 수 없습니다.')
-        return countries, airports
 
 
 # 명부 컬럼 순서를 APIS와 맞추고 빈 값 및 대소문자를 통일합니다.
@@ -793,9 +643,9 @@ def render_roster_grid(frame, doc_key, revision, allow_names=False):
 # Streamlit 메인 화면을 생성합니다. 업로드, 명부, 이름 수정, 검증, 다운로드 흐름을 관리합니다.
 def main():
     import streamlit as st
-    st.set_page_config(page_title='에어맨 APIS GD SYSTEM', layout='wide', initial_sidebar_state='collapsed')
+    st.set_page_config(page_title='APIS GD SYSTEM', layout='wide', initial_sidebar_state='collapsed')
     st.title('에어맨 APIS GD SYSTEM')
-    st.caption('V2.4 · Gendec → APIS')
+    st.caption('V2.6 · Gendec → APIS')
     # Widget state is updated before rerun; keep the uploader key constant.
     compact_upload = st.session_state.get('gd_pdf_upload') is not None
     # ===== Streamlit 화면 CSS: 업로드, 요약 정보, 펼침 영역, 다운로드 버튼 =====
@@ -933,16 +783,16 @@ def main():
             if k.startswith(('gd_name_', 'gd_edit_', 'gd_review_', 'gd_reconcile_', 'gd_category_')) or k in ('document_key', 'gd_extraction'):
                 del st.session_state[k]
         return
+    # GitHub에 함께 배포한 코드 목록을 읽습니다. 누락 또는 손상 시 안전하게 중단합니다.
     try:
-        template = load_local_template()
-        countries, airports = read_template_codes(template)
-    except (OSError, ValueError, KeyError, StopIteration, zipfile.BadZipFile, ET.XMLSyntaxError):
-        st.error('APIS 원본 양식을 APIS_GD.py 옆 APIS _매크로.xlsm 또는 APIS.xlsm으로 저장해 주세요. 원본 양식의 시트 및 VBA 구조도 확인하세요.')
+        countries, airports = read_template_codes()
+    except (OSError, ValueError, UnicodeError):
+        st.error('APIS 코드 목록을 읽을 수 없습니다. data/country_codes.txt 및 data/airport_codes.txt의 존재와 형식을 확인하세요.')
         return
     pdf_data = pdf.getvalue()
     # FM by default; change category in the final editor only when necessary.
-    doc_key = fingerprint(pdf_data, template, 'V2.4')
-    # PDF 또는 원본 양식이 바뀌면 이전 문서의 편집 상태를 초기화합니다.
+    doc_key = fingerprint(pdf_data, 'V2.6')
+    # PDF 또는 프로그램 버전이 바뀌면 이전 문서의 편집 상태를 초기화합니다.
     if st.session_state.get('document_key') != doc_key:
         for k in list(st.session_state.keys()):
             if k.startswith(('gd_name_', 'gd_edit_', 'gd_review_', 'gd_reconcile_', 'gd_category_')):
@@ -1066,11 +916,11 @@ def main():
     filename = 'APIS.xlsx'
     if ready:
         try:
-            data = export_apis(template, edited)
+            data = export_apis(edited)
             filename = output_filename(result)
         except Exception:
             ready = False
-            st.error('엑셀 생성 실패. 원본 양식과 명부를 확인하세요.')
+            st.error('엑셀 생성 실패. 명부 데이터와 openpyxl 설치 상태를 확인하세요.')
     if not ready:
         st.info('데이터 오류를 해결한 뒤 최종 확인을 진행하세요.')
     st.download_button(
@@ -1281,12 +1131,8 @@ def self_test():
 
         # 테스트: 엑셀 3행 시작 및 서식/유효성 검사 확인.
         def test_export_starts_at_row_three(self):
-            try:
-                template = load_local_template()
-            except FileNotFoundError:
-                self.skipTest('APIS 원본 양식 필요')
             self.df.loc[0, '구분*'] = 'DDT'
-            output = export_apis(template, self.df)
+            output = export_apis(self.df)
             with zipfile.ZipFile(io.BytesIO(output)) as z:
                 self.assertIsNone(z.testzip())
                 roster = ET.fromstring(z.read(sheet_path(z, '승무원명부_입력용')))
@@ -1302,6 +1148,8 @@ def self_test():
                 self.assertEqual(val('L3'), '')
                 self.assertEqual(val('B4'), '')
                 self.assertEqual(roster.find(tag('dimension')).get('ref'), 'A1:N3')
+                self.assertNotIn('xl/vbaProject.bin', z.namelist())
+                self.assertNotIn('xl/sharedStrings.xml', z.namelist())
                 self.assertEqual(val('A1'), '승무원정보')
                 self.assertEqual(val('A2'), '구분*')
                 self.assertEqual({m.get('ref') for m in roster.iter(tag('mergeCell'))}, {'A1:H1','I1:L1','M1:N1'})
@@ -1315,6 +1163,13 @@ def self_test():
                 for ref, size in [('A1', EXCEL_GROUP_FONT_PT), ('A2', EXCEL_HEADER_FONT_PT), ('B3', EXCEL_DATA_FONT_PT)]:
                     xf = xfs[int(cells[ref].get('s'))]
                     self.assertEqual(float(fonts[int(xf.get('fontId'))].find(tag('sz')).get('val')), size)
+
+        def test_external_code_lists(self):
+            countries, airports = read_template_codes()
+            self.assertEqual(len(countries), 280)
+            self.assertEqual(len(airports), 9733)
+            self.assertTrue({'USA','AUS','KOR','ESP'} <= countries)
+            self.assertTrue({'ICN','HAN','SIN','PVG'} <= airports)
 
         # 테스트: 표 변경값 반영 및 이름 보호 확인.
         def test_inline_grid_category_and_other_edits(self):
