@@ -80,18 +80,19 @@ UI_CONFIRM_BG = '#E4EEF8'       # 확인 버튼 배경 (옅은 파란색)
 UI_CONFIRM_HOVER_BG = '#D3E3F3' # 마우스 올렸을 때 배경
 UI_CONFIRM_TEXT = '#244664'     # 확인 버튼 글자 색상
 UI_CONFIRM_BORDER = '#B8CDE2'   # 확인 버튼 테두리
-UI_TABLE_ROW_PX = 54            # 웹 표 한 행 높이
-UI_TABLE_MIN_PX = 240           # 웹 표 최소 높이
-UI_TABLE_MAX_PX = 880           # 웹 표 최대 높이
-UI_TABLE_NAME_WIDTH_PX = 200    # 웹 표 이름 열 너비
-UI_TABLE_OTHER_WIDTH_PX = 140   # 웹 표 기타 열 너비
+UI_TABLE_ROW_PX = 44            # 웹 표 한 행 높이
+UI_TABLE_MIN_PX = 200           # 웹 표 최소 높이
+UI_TABLE_MAX_PX = 820           # 웹 표 최대 높이
+UI_TABLE_NAME_WIDTH_PX = 170    # 웹 표 이름 열 너비
+UI_TABLE_OTHER_WIDTH_PX = 120   # 웹 표 기타 열 너비
 
-UI_TABLE_HEADER_PX = 54        # 웹 표 컬럼 제목 행 높이
-UI_TABLE_FONT_PX = 16          # 웹 표 본문 글자 크기
-UI_TABLE_HEADER_FONT_PX = 15   # 웹 표 컬럼 제목 글자 크기
-UI_CATEGORY_FONT_PX = 16       # FM/DDT 드롭다운 글자 크기
-UI_CATEGORY_HEIGHT_PX = 38     # FM/DDT 드롭다운 높이 (행 높이보다 작게)
-UI_DOWNLOAD_NOTE_FONT_PX = 17  # 다운로드 파일명/안내 문구 글자 크기
+UI_TABLE_HEADER_PX = 44        # 표 제목 행 높이
+UI_TABLE_FONT_PX = 14          # 표 본문 글자 크기
+UI_TABLE_HEADER_FONT_PX = 14   # 표 제목 글자 크기
+UI_CATEGORY_WIDTH_PX = 100     # 구분 컬럼 너비
+UI_CATEGORY_FONT_PX = 14       # FM/DDT 글자 크기
+UI_CATEGORY_HEIGHT_PX = 32     # FM/DDT 버튼 높이
+UI_DOWNLOAD_NOTE_FONT_PX = 17  # 다운로드 안내 문구 글자 크기
 
 # 엑셀 파일 자체의 크기 설정. Streamlit 표 크기와는 별개입니다.
 EXCEL_GROUP_HEIGHT_PT = 32     # 엑셀 1행 (기존 4행)
@@ -935,7 +936,7 @@ def main():
         st.markdown(
             f'<div style="font-size:{UI_DOWNLOAD_NOTE_FONT_PX}px;line-height:1.6;'
             f'margin-top:4px;overflow-wrap:anywhere;">다운로드 파일: {escape(filename)}'
-            ' · 버튼을 누르면 확인과 동시에 저장됩니다.</div>',
+            ' [버튼을 누르면 확인과 동시에 저장됩니다.]</div>',
             unsafe_allow_html=True,
         )
 
