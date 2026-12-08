@@ -80,18 +80,17 @@ UI_CONFIRM_BG = '#E4EEF8'       # 확인 버튼 배경 (옅은 파란색)
 UI_CONFIRM_HOVER_BG = '#D3E3F3' # 마우스 올렸을 때 배경
 UI_CONFIRM_TEXT = '#244664'     # 확인 버튼 글자 색상
 UI_CONFIRM_BORDER = '#B8CDE2'   # 확인 버튼 테두리
-UI_TABLE_ROW_PX = 44            # 웹 표 한 행 높이
-UI_TABLE_MIN_PX = 200           # 웹 표 최소 높이
-UI_TABLE_MAX_PX = 820           # 웹 표 최대 높이
-UI_TABLE_NAME_WIDTH_PX = 170    # 웹 표 이름 열 너비
-UI_TABLE_OTHER_WIDTH_PX = 120   # 웹 표 기타 열 너비
-
-UI_TABLE_HEADER_PX = 44        # 표 제목 행 높이
-UI_TABLE_FONT_PX = 14          # 표 본문 글자 크기
-UI_TABLE_HEADER_FONT_PX = 14   # 표 제목 글자 크기
-UI_CATEGORY_WIDTH_PX = 100     # 구분 컬럼 너비
-UI_CATEGORY_FONT_PX = 14       # FM/DDT 글자 크기
-UI_CATEGORY_HEIGHT_PX = 32     # FM/DDT 버튼 높이
+UI_TABLE_ROW_PX = 40           # 한 행의 높이
+UI_TABLE_MIN_PX = 120          # 표 최소 높이
+UI_TABLE_MAX_PX = 650          # 표 최대 높이
+UI_TABLE_NAME_WIDTH_PX = 140   # 이름 컬럼 너비
+UI_TABLE_OTHER_WIDTH_PX = 100  # 기타 컬럼 너비
+UI_TABLE_HEADER_PX = 40        # 제목 행 높이
+UI_TABLE_FONT_PX = 14          # 본문 글자 크기
+UI_TABLE_HEADER_FONT_PX = 13   # 제목 글자 크기
+UI_CATEGORY_WIDTH_PX = 96      # 구분 컬럼 너비
+UI_CATEGORY_FONT_PX = 13       # FM/DDT 글자 크기
+UI_CATEGORY_HEIGHT_PX = 30     # 드롭다운 높이
 UI_DOWNLOAD_NOTE_FONT_PX = 17  # 다운로드 안내 문구 글자 크기
 
 # 엑셀 파일 자체의 크기 설정. Streamlit 표 크기와는 별개입니다.
@@ -620,8 +619,11 @@ def render_roster_grid(frame, doc_key, revision, allow_names=False):
         'getRowId': JsCode('function(p) { return p.data.__gd_grid_row_id; }'),
     }
     # 표 높이는 인원에 맞춰 늘리되 너무 길어지면 내부 스크롤을 사용합니다.
-    table_height = min(UI_TABLE_MAX_PX, max(UI_TABLE_MIN_PX,
-        len(grid) * UI_TABLE_ROW_PX + UI_TABLE_HEADER_PX + 22))
+    # 실제 승무원 인원수에 맞춰 표 높이를 자동 계산
+    table_height = min(
+        UI_TABLE_MAX_PX,
+        len(grid) * UI_TABLE_ROW_PX + UI_TABLE_HEADER_PX + 24
+)
     # AG Grid는 별도 컴포넌트(iframe)이므로 Streamlit의 CSS 대신
     # custom_css로 표 내부의 글자와 간격을 변경합니다.
     grid_css = {
